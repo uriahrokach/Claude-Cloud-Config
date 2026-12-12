@@ -2,28 +2,50 @@
 
 [![CI](https://github.com/uriahrokach/Claude-Cloud-Config/actions/workflows/ci.yml/badge.svg)](https://github.com/uriahrokach/Claude-Cloud-Config/actions/workflows/ci.yml)
 
-Central configuration for Claude Code across the company. Full design: [PLAN.md](PLAN.md).
-See it run: [85-second demo](docs/mvp1-demo.mp4).
+Gives every Claude Code installation in the company the same default configuration. Users don't
+log in or run anything, and **their own configuration always wins over the defaults**.
 
-**MVP 1** delivers company policy to every Claude Code installation through Claude Code's
-built-in `policyHelper`:
-
-- **config-api** (`backend/`): FastAPI service that stores versioned org and group policy
-  layers and computes each user's effective managed settings.
-- **ccfg** (`ccfg/`): client helper. `ccfg login` signs in with the company IdP (OIDC device
-  flow); `ccfg-policy` is the `policyHelper` that Claude Code runs.
-- **deploy/**: local stack (Postgres, Keycloak, config-api) and the client bootstrap files.
-
-API keys for the LLM proxy are out of scope here; a separate service will handle them.
-
-## How a machine gets its policy
+## How it works
 
 ```
-Claude Code ──runs──▶ ccfg-policy ──▶ GET /v1/policy/effective   (logged in)
-                                  └─▶ GET /v1/policy/baseline    (logged out, + "run ccfg login" message)
-                     fallbacks: cached effective → cached baseline → built-in baseline
-                     always exits 0, so Claude Code always starts
+defaults/settings.json ┐
+defaults/CLAUDE.md     ┴─▶ server ──▶ ccfg-policy ──▶ Claude Code
+                                          ▲
+                        ~/.claude/settings.json (what the user set is left out)
 ```
+
+1. The server (`backend/`) publishes the two files in `defaults/` at `GET /v1/defaults`.
+2. Claude Code runs the helper (`ccfg/`) when it starts and every 5 minutes after that.
+3. The helper downloads the defaults, removes everything the user has set, and passes on the rest.
+
+If the server can't be reached, the helper uses its last download. Claude Code always starts.
+
+## How the user wins
+
+| Kind of configuration | What happens |
+|---|---|
+| A setting in `~/.claude/settings.json` | Replaces the default for that key. `env`, `permissions` and other objects are compared key by key. |
+| A list, such as `permissions.deny` | The user's list replaces the default list. `[]` turns the default off. |
+| The user's `CLAUDE.md` | Loads after the company one, which tells Claude to follow the user's when they conflict. |
+
+Two places the helper can't respect, because it only reads the user's settings file:
+
+- **Project settings.** Claude Code doesn't tell the helper which project it is in, so a default
+  beats the same key in a project's `.claude/settings.json` or `settings.local.json`. Lists are
+  combined.
+- **Variables exported in a shell.** A default in `env` beats them. Users should set the variable
+  under `env` in `~/.claude/settings.json` instead.
+
+Avoid defaults that projects need to change.
+
+## Change the defaults
+
+Edit the files in `defaults/`, get the change reviewed, and redeploy the server. It refuses to
+start if `settings.json` doesn't match the Claude Code settings schema in `schemas/`.
+
+Prefer `CLAUDE.md` for guidance. Use `settings.json` for what has to be a setting. Leave out
+settings a user can't turn back on, such as `permissions.disableBypassPermissionsMode`: those
+are restrictions, not defaults.
 
 ## Develop
 
@@ -35,45 +57,17 @@ uv sync --all-packages
 uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run ty check
 ```
 
-## Run locally
-
 ```bash
 docker compose -f deploy/compose.yaml up -d --build
 ```
 
-Keycloak runs on http://localhost:8080 (dev users `alice`/`alice`, an admin, and `bob`/`bob`, in
-`team-payments`). The API runs on http://localhost:8000; interactive docs at `/docs`.
-
 ```bash
-export CCFG_SERVER_URL=http://localhost:8000 && uv run ccfg login
+CCFG_SERVER_URL=http://localhost:8000 uv run ccfg-policy
 ```
 
-```bash
-uv run ccfg policy
-```
+To install it on workstations, see [deploy/client/README.md](deploy/client/README.md).
 
-With the stack running, this checks it end to end (CI runs the same script):
+## Stashed: login and per-group policies
 
-```bash
-uv run python deploy/smoke_test.py
-```
-
-## Manage policy (admins)
-
-Policies are JSON documents validated against the official Claude Code settings schema
-(`schemas/claude-code-settings.json`). Every `PUT` creates a new version.
-
-| Endpoint | Purpose |
-|---|---|
-| `GET /v1/policy/baseline` | Org policy, public |
-| `GET /v1/policy/effective` | Org + caller's groups (bearer token) |
-| `PUT /v1/admin/policies/org` | New org version: `{"settings": {...}, "locks": ["env.X"]}` |
-| `PUT /v1/admin/policies/groups/{group}` | New group version: `{"settings": {...}, "priority": 0}` |
-| `GET /v1/admin/policies` | Latest version of every layer |
-
-Merge rules: objects merge key by key, lists are combined without duplicates, later scalars
-win, and a path locked by the org cannot be changed by a group (the API rejects it with 422).
-
-## Install on workstations
-
-See [deploy/client/README.md](deploy/client/README.md).
+The earlier design had company login (OIDC), per-group policies, locks and an admin API. It is
+kept on the `stash/auth-and-groups` branch, together with the full `PLAN.md`.

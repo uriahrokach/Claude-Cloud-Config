@@ -1,22 +1,13 @@
 [project]
 name = "config-api"
 version = "0.1.0"
-description = "Central configuration service: computes Claude Code managed settings per user"
+description = "Serves the company's default Claude Code configuration"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
-  "uvicorn[standard]>=0.32",
-  "pydantic>=2.9",
-  "pydantic-settings>=2.6",
-  "sqlalchemy[asyncio]>=2.0.36",
-  "asyncpg>=0.30",
-  "aiosqlite>=0.20",
-  "pyjwt[crypto]>=2.10",
   "jsonschema>=4.23",
+  "uvicorn>=0.32",
 ]
-
-[dependency-groups]
-dev = ["httpx>=0.28"]
 
 [build-system]
 requires = ["hatchling"]

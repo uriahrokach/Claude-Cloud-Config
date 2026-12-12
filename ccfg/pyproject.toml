@@ -1,16 +1,11 @@
 [project]
 name = "ccfg"
 version = "0.1.0"
-description = "Client helper: log in to the config service and act as Claude Code's policyHelper"
+description = "Claude Code policyHelper that applies the company defaults"
 requires-python = ">=3.12"
-dependencies = [
-  "httpx>=0.28",
-  "keyring>=25.5",
-  "platformdirs>=4.3",
-]
+dependencies = []
 
 [project.scripts]
-ccfg = "ccfg.cli:main"
 ccfg-policy = "ccfg.policy:main"
 
 [build-system]

@@ -11,8 +11,8 @@ RUN uv sync --frozen --no-dev --package config-api --no-editable
 FROM python:3.12-slim-bookworm
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
-COPY schemas /app/schemas
-COPY deploy/org-policy.seed.json /app/deploy/org-policy.seed.json
+COPY schemas schemas
+COPY defaults defaults
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
 USER nobody
 EXPOSE 8000
