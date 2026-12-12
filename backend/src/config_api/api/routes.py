@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, status
 
-from config_api.api.deps import AdminDep, PolicyServiceDep, PrincipalDep, SessionDep
+from config_api.api.deps import AdminDep, PolicyServiceDep, PrincipalDep, RepositoryDep
 from config_api.api.schemas import ClientConfig, LayerIn, LayerOut, Me, PolicyEnvelope
-from config_api.db import PolicyRepository
-from config_api.domain.policy import ScopeType
-from config_api.services import ORG_SCOPE_NAME, ComputedPolicy, PolicyValidationError
+from config_api.domain.policy import MergeResult, PolicyLayer, ScopeType
+from config_api.services import ORG_SCOPE_NAME, PolicyValidationError
 
 public = APIRouter(tags=["public"])
 user = APIRouter(prefix="/v1", tags=["user"])
@@ -20,7 +19,7 @@ async def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@public.get("/v1/client-config", response_model=ClientConfig, response_model_by_alias=True)
+@public.get("/v1/client-config")
 async def client_config(request: Request) -> ClientConfig:
     settings = request.app.state.settings
     return ClientConfig(
@@ -30,17 +29,17 @@ async def client_config(request: Request) -> ClientConfig:
     )
 
 
-@public.get("/v1/policy/baseline", response_model=PolicyEnvelope, response_model_by_alias=True)
+@public.get("/v1/policy/baseline")
 async def baseline(service: PolicyServiceDep) -> PolicyEnvelope:
     return _envelope(await service.baseline())
 
 
-@user.get("/policy/effective", response_model=PolicyEnvelope, response_model_by_alias=True)
+@user.get("/policy/effective")
 async def effective(service: PolicyServiceDep, principal: PrincipalDep) -> PolicyEnvelope:
     return _envelope(await service.effective(principal))
 
 
-@user.get("/me", response_model=Me, response_model_by_alias=True)
+@user.get("/me")
 async def me(request: Request, principal: PrincipalDep) -> Me:
     return Me(
         username=principal.username,
@@ -49,32 +48,32 @@ async def me(request: Request, principal: PrincipalDep) -> Me:
     )
 
 
-@admin.get("/policies", response_model=list[LayerOut], response_model_by_alias=True)
-async def list_policies(session: SessionDep, _: AdminDep) -> list[LayerOut]:
-    rows = await PolicyRepository(session).list_latest()
+@admin.get("/policies")
+async def list_policies(repository: RepositoryDep, _: AdminDep) -> list[LayerOut]:
+    rows = await repository.list_latest()
     return [LayerOut.model_validate(row) for row in rows]
 
 
-@admin.get("/policies/org", response_model=list[LayerOut], response_model_by_alias=True)
-async def org_history(session: SessionDep, _: AdminDep) -> list[LayerOut]:
-    rows = await PolicyRepository(session).history(ScopeType.ORG, ORG_SCOPE_NAME)
+@admin.get("/policies/org")
+async def org_history(repository: RepositoryDep, _: AdminDep) -> list[LayerOut]:
+    rows = await repository.history(ScopeType.ORG, ORG_SCOPE_NAME)
     return [LayerOut.model_validate(row) for row in rows]
 
 
-@admin.put("/policies/org", response_model=LayerOut, response_model_by_alias=True)
+@admin.put("/policies/org")
 async def put_org(body: LayerIn, service: PolicyServiceDep, principal: AdminDep) -> LayerOut:
     return await _save(service, ScopeType.ORG, ORG_SCOPE_NAME, body, principal.username)
 
 
-@admin.get("/policies/groups/{name}", response_model=list[LayerOut], response_model_by_alias=True)
-async def group_history(name: str, session: SessionDep, _: AdminDep) -> list[LayerOut]:
-    rows = await PolicyRepository(session).history(ScopeType.GROUP, name)
+@admin.get("/policies/groups/{name}")
+async def group_history(name: str, repository: RepositoryDep, _: AdminDep) -> list[LayerOut]:
+    rows = await repository.history(ScopeType.GROUP, name)
     if not rows:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"no policy for group {name!r}")
     return [LayerOut.model_validate(row) for row in rows]
 
 
-@admin.put("/policies/groups/{name}", response_model=LayerOut, response_model_by_alias=True)
+@admin.put("/policies/groups/{name}")
 async def put_group(
     name: str, body: LayerIn, service: PolicyServiceDep, principal: AdminDep
 ) -> LayerOut:
@@ -84,24 +83,27 @@ async def put_group(
 async def _save(
     service: PolicyServiceDep, scope_type: ScopeType, name: str, body: LayerIn, author: str
 ) -> LayerOut:
+    layer = PolicyLayer(
+        scope_type=scope_type,
+        scope_name=name,
+        settings=body.settings,
+        locks=frozenset(body.locks),
+        priority=body.priority,
+    )
     try:
-        row = await service.save_layer(
-            scope_type=scope_type,
-            scope_name=name,
-            settings=body.settings,
-            locks=body.locks,
-            priority=body.priority,
-            author=author,
-        )
+        row = await service.save_layer(layer, author)
     except PolicyValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.errors) from exc
     return LayerOut.model_validate(row)
 
 
-def _envelope(policy: ComputedPolicy) -> PolicyEnvelope:
+def _envelope(result: MergeResult) -> PolicyEnvelope:
     return PolicyEnvelope(
-        managed_settings=policy.settings,
-        version=policy.version,
-        sources=policy.sources,
-        ignored=policy.ignored,
+        managed_settings=result.settings,
+        version=result.version,
+        sources=result.sources,
+        ignored=[
+            {"path": item.path, "layer": item.layer, "lockedBy": item.locked_by}
+            for item in result.ignored
+        ],
     )

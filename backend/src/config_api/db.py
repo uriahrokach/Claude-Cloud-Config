@@ -6,15 +6,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Integer, String, UniqueConstraint, func, select
+from sqlalchemy import JSON, DateTime, Integer, Select, String, UniqueConstraint, func, select
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.orm import DeclarativeBase, Mapped, aliased, mapped_column
 
 from config_api.domain.policy import PolicyLayer, ScopeType
 
@@ -30,8 +25,8 @@ class PolicyLayerRow(Base):
     __table_args__ = (UniqueConstraint("scope_type", "scope_name", "version"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    scope_type: Mapped[str] = mapped_column(String(16), index=True)
-    scope_name: Mapped[str] = mapped_column(String(255), index=True)
+    scope_type: Mapped[str] = mapped_column(String(16))
+    scope_name: Mapped[str] = mapped_column(String(255))
     version: Mapped[int] = mapped_column(Integer)
     priority: Mapped[int] = mapped_column(Integer, default=0)
     settings: Mapped[dict[str, Any]] = mapped_column(JsonType)
@@ -52,18 +47,33 @@ class PolicyLayerRow(Base):
         )
 
 
-def make_engine(database_url: str) -> AsyncEngine:
-    return create_async_engine(database_url, pool_pre_ping=True)
-
-
-def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
-    return async_sessionmaker(engine, expire_on_commit=False)
-
-
 async def create_schema(engine: AsyncEngine) -> None:
     # MVP: create tables on startup. Replace with Alembic migrations before the first schema change.
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+
+
+def _versions(scope_type: ScopeType, scope_name: str) -> Select[PolicyLayerRow]:
+    """Every version of one layer, newest first."""
+    return (
+        select(PolicyLayerRow)
+        .where(PolicyLayerRow.scope_type == scope_type, PolicyLayerRow.scope_name == scope_name)
+        .order_by(PolicyLayerRow.version.desc())
+    )
+
+
+def _latest_versions() -> Select[PolicyLayerRow]:
+    """The newest version of every layer."""
+    other = aliased(PolicyLayerRow)
+    newest_version = (
+        select(func.max(other.version))
+        .where(
+            other.scope_type == PolicyLayerRow.scope_type,
+            other.scope_name == PolicyLayerRow.scope_name,
+        )
+        .scalar_subquery()
+    )
+    return select(PolicyLayerRow).where(PolicyLayerRow.version == newest_version)
 
 
 class PolicyRepository:
@@ -71,82 +81,33 @@ class PolicyRepository:
         self._session = session
 
     async def latest(self, scope_type: ScopeType, scope_name: str) -> PolicyLayerRow | None:
-        statement = (
-            select(PolicyLayerRow)
-            .where(PolicyLayerRow.scope_type == scope_type, PolicyLayerRow.scope_name == scope_name)
-            .order_by(PolicyLayerRow.version.desc())
-            .limit(1)
-        )
-        return (await self._session.scalars(statement)).first()
+        return (await self._session.scalars(_versions(scope_type, scope_name).limit(1))).first()
+
+    async def history(self, scope_type: ScopeType, scope_name: str) -> list[PolicyLayerRow]:
+        return list(await self._session.scalars(_versions(scope_type, scope_name)))
 
     async def latest_for_groups(self, groups: frozenset[str]) -> list[PolicyLayerRow]:
-        if not groups:
-            return []
-        latest_versions = (
-            select(PolicyLayerRow.scope_name, func.max(PolicyLayerRow.version).label("version"))
-            .where(
-                PolicyLayerRow.scope_type == ScopeType.GROUP,
-                PolicyLayerRow.scope_name.in_(groups),
-            )
-            .group_by(PolicyLayerRow.scope_name)
-            .subquery()
-        )
-        statement = select(PolicyLayerRow).join(
-            latest_versions,
-            (PolicyLayerRow.scope_name == latest_versions.c.scope_name)
-            & (PolicyLayerRow.version == latest_versions.c.version)
-            & (PolicyLayerRow.scope_type == ScopeType.GROUP),
+        statement = _latest_versions().where(
+            PolicyLayerRow.scope_type == ScopeType.GROUP, PolicyLayerRow.scope_name.in_(groups)
         )
         return list(await self._session.scalars(statement))
 
     async def list_latest(self) -> list[PolicyLayerRow]:
-        latest_versions = (
-            select(
-                PolicyLayerRow.scope_type,
-                PolicyLayerRow.scope_name,
-                func.max(PolicyLayerRow.version).label("version"),
-            )
-            .group_by(PolicyLayerRow.scope_type, PolicyLayerRow.scope_name)
-            .subquery()
-        )
-        statement = (
-            select(PolicyLayerRow)
-            .join(
-                latest_versions,
-                (PolicyLayerRow.scope_type == latest_versions.c.scope_type)
-                & (PolicyLayerRow.scope_name == latest_versions.c.scope_name)
-                & (PolicyLayerRow.version == latest_versions.c.version),
-            )
-            .order_by(PolicyLayerRow.scope_type, PolicyLayerRow.scope_name)
+        statement = _latest_versions().order_by(
+            PolicyLayerRow.scope_type, PolicyLayerRow.scope_name
         )
         return list(await self._session.scalars(statement))
 
-    async def history(self, scope_type: ScopeType, scope_name: str) -> list[PolicyLayerRow]:
-        statement = (
-            select(PolicyLayerRow)
-            .where(PolicyLayerRow.scope_type == scope_type, PolicyLayerRow.scope_name == scope_name)
-            .order_by(PolicyLayerRow.version.desc())
-        )
-        return list(await self._session.scalars(statement))
-
-    async def add_version(
-        self,
-        *,
-        scope_type: ScopeType,
-        scope_name: str,
-        settings: dict[str, Any],
-        locks: list[str],
-        priority: int,
-        created_by: str,
-    ) -> PolicyLayerRow:
-        current = await self.latest(scope_type, scope_name)
+    async def add_version(self, layer: PolicyLayer, created_by: str) -> PolicyLayerRow:
+        """Store ``layer`` as the next version of its scope; ``layer.version`` is ignored."""
+        current = await self.latest(layer.scope_type, layer.scope_name)
         row = PolicyLayerRow(
-            scope_type=scope_type,
-            scope_name=scope_name,
+            scope_type=layer.scope_type,
+            scope_name=layer.scope_name,
             version=(current.version + 1) if current else 1,
-            priority=priority,
-            settings=settings,
-            locks=sorted(set(locks)),
+            priority=layer.priority,
+            settings=layer.settings,
+            locks=sorted(layer.locks),
             created_by=created_by,
         )
         self._session.add(row)

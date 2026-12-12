@@ -4,7 +4,7 @@ so the authentication backend is swapped by configuration, not code changes."""
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -17,9 +17,8 @@ class AuthenticationError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Principal:
-    subject: str
     username: str
-    groups: frozenset[str] = field(default_factory=frozenset)
+    groups: frozenset[str]
 
 
 class IdentityProvider(Protocol):
@@ -53,12 +52,11 @@ class OidcIdentityProvider:
                 issuer=self._issuer,
                 options={"require": ["exp", "iat", "sub"]},
             )
-        except (jwt.PyJWTError, jwt.PyJWKClientError) as exc:
+        except jwt.PyJWTError as exc:
             raise AuthenticationError(str(exc)) from exc
 
         groups = claims.get(self._groups_claim) or []
         return Principal(
-            subject=claims["sub"],
             username=claims.get("preferred_username") or claims.get("email") or claims["sub"],
             # Keycloak may emit full paths ("/team"); policies use plain names.
             groups=frozenset(group.strip("/") for group in groups),
@@ -71,22 +69,12 @@ class StaticIdentityProvider:
     File format: {"<token>": {"username": "alice", "groups": ["claude-admins"]}}
     """
 
-    def __init__(self, users: dict[str, Principal]) -> None:
-        self._users = users
-
-    @classmethod
-    def from_file(cls, path: Path) -> StaticIdentityProvider:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return cls(
-            {
-                token: Principal(
-                    subject=entry["username"],
-                    username=entry["username"],
-                    groups=frozenset(entry.get("groups", [])),
-                )
-                for token, entry in raw.items()
-            }
-        )
+    def __init__(self, path: Path) -> None:
+        users = json.loads(path.read_text(encoding="utf-8"))
+        self._users = {
+            token: Principal(username=user["username"], groups=frozenset(user.get("groups", [])))
+            for token, user in users.items()
+        }
 
     def authenticate(self, token: str) -> Principal:
         try:

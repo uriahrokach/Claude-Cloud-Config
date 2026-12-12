@@ -121,10 +121,6 @@ class PolicyCache:
         (self._directory / f"{name}.json").unlink(missing_ok=True)
 
 
-class _SessionRejected(Exception):
-    pass
-
-
 def builtin_baseline() -> dict[str, Any]:
     return json.loads(resources.files("ccfg").joinpath("fallback_baseline.json").read_text())
 
@@ -133,32 +129,35 @@ def resolve(
     *, server_url: str, store: TokenStore, client: httpx.Client, cache: PolicyCache
 ) -> Resolution:
     tokens = _load_tokens(store)
-    expired = False
-    if tokens is not None:
-        try:
-            tokens = _fresh_tokens(client, store, tokens)
-            envelope = _fetch(client, f"{server_url}/v1/policy/effective", tokens.access_token)
-            cache.write("effective", envelope)
-            return _from_envelope(envelope, PolicySource.EFFECTIVE)
-        except (RefreshError, _SessionRejected):
-            expired = True
-            cache.clear("effective")
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            if cached := cache.read("effective"):
-                return _from_envelope(cached, PolicySource.CACHED_EFFECTIVE)
+    if tokens is None:
+        return _resolve_baseline(server_url, client, cache, NOT_LOGGED_IN)
+    try:
+        tokens = _fresh_tokens(client, store, tokens)
+        envelope = _fetch(client, f"{server_url}/v1/policy/effective", tokens.access_token)
+        cache.write("effective", envelope)
+        return _from_envelope(envelope, PolicySource.EFFECTIVE)
+    except RefreshError:
+        cache.clear("effective")
+        return _resolve_baseline(server_url, client, cache, SESSION_EXPIRED)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        if cached := cache.read("effective"):
+            return _from_envelope(cached, PolicySource.CACHED_EFFECTIVE)
+        return _resolve_baseline(server_url, client, cache, announcement=None)
 
-    announcement = NOT_LOGGED_IN if tokens is None else SESSION_EXPIRED if expired else None
+
+def _resolve_baseline(
+    server_url: str, client: httpx.Client, cache: PolicyCache, announcement: str | None
+) -> Resolution:
+    """The org policy: from the server, else the cache, else the copy built into ccfg."""
     try:
         envelope = _fetch(client, f"{server_url}/v1/policy/baseline", token=None)
         cache.write("baseline", envelope)
-        source = PolicySource.BASELINE
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, _SessionRejected):
-        envelope = cache.read("baseline")
-        source = PolicySource.CACHED_BASELINE
-    if envelope is None:
+        return _from_envelope(envelope, PolicySource.BASELINE, announcement)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        cached = cache.read("baseline")
+    if cached is None:
         return Resolution(builtin_baseline(), PolicySource.BUILTIN, announcement=announcement)
-    resolution = _from_envelope(envelope, source)
-    return Resolution(resolution.settings, source, resolution.version, announcement)
+    return _from_envelope(cached, PolicySource.CACHED_BASELINE, announcement)
 
 
 def resolve_default() -> Resolution:
@@ -166,14 +165,15 @@ def resolve_default() -> Resolution:
         config = ClientConfig.load()
     except ConfigError:
         return Resolution(builtin_baseline(), PolicySource.BUILTIN, announcement=NOT_LOGGED_IN)
+    cache = PolicyCache(config.cache_dir)
     with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
         resolution = resolve(
             server_url=config.server_url,
             store=default_token_store(config.data_dir),
             client=client,
-            cache=PolicyCache(config.cache_dir),
+            cache=cache,
         )
-    _record_last_run(config.cache_dir, resolution)
+    _record_last_run(cache, resolution)
     return resolution
 
 
@@ -219,8 +219,8 @@ def _fresh_tokens(client: httpx.Client, store: TokenStore, tokens: TokenSet) -> 
 def _fetch(client: httpx.Client, url: str, token: str | None) -> dict[str, Any]:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     response = client.get(url, headers=headers)
-    if response.status_code in (401, 403):
-        raise _SessionRejected(response.text)
+    if token and response.status_code in (401, 403):
+        raise RefreshError(response.text)
     response.raise_for_status()
     envelope = response.json()
     if not isinstance(envelope.get("managedSettings"), dict):
@@ -228,13 +228,15 @@ def _fetch(client: httpx.Client, url: str, token: str | None) -> dict[str, Any]:
     return envelope
 
 
-def _from_envelope(envelope: dict[str, Any], source: PolicySource) -> Resolution:
-    return Resolution(envelope["managedSettings"], source, envelope.get("version"))
+def _from_envelope(
+    envelope: dict[str, Any], source: PolicySource, announcement: str | None = None
+) -> Resolution:
+    return Resolution(envelope["managedSettings"], source, envelope.get("version"), announcement)
 
 
-def _record_last_run(cache_dir: Path, resolution: Resolution) -> None:
+def _record_last_run(cache: PolicyCache, resolution: Resolution) -> None:
     with contextlib.suppress(OSError):
-        PolicyCache(cache_dir).write(
+        cache.write(
             "last-run",
             {
                 "source": resolution.source,

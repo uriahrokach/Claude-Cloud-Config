@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import copy
 import enum
-from collections.abc import Iterable, Mapping, Sequence
+import hashlib
+import json
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -55,6 +57,12 @@ class MergeResult:
     ignored: list[IgnoredChange] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
 
+    @property
+    def version(self) -> str:
+        """Content hash: equal settings always have the same version."""
+        canonical = json.dumps(self.settings, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+
 
 def order_layers(layers: Iterable[PolicyLayer]) -> list[PolicyLayer]:
     """Org first, then groups by ascending priority (name breaks ties deterministically)."""
@@ -78,10 +86,9 @@ def merge_layers(layers: Sequence[PolicyLayer]) -> MergeResult:
     return result
 
 
-def find_lock_conflicts(settings: Mapping[str, Any], locks: Iterable[str]) -> list[str]:
+def find_lock_conflicts(settings: Mapping[str, Any], locks: Collection[str]) -> list[str]:
     """Paths in ``settings`` that a lower layer may not set because of ``locks``."""
-    lock_set = set(locks)
-    return [path for path in _leaf_paths(settings) if _lock_for(path, lock_set) is not None]
+    return [path for path in _leaf_paths(settings) if _covering_lock(path, locks) is not None]
 
 
 def find_forbidden_keys(settings: Mapping[str, Any]) -> list[str]:
@@ -99,35 +106,41 @@ def _merge_into(
 ) -> None:
     for key, value in source.items():
         path = f"{prefix}{key}"
-        locked_by = _lock_for(path, locks)
-        if locked_by is None and not isinstance(value, Mapping):
-            # Replacing a whole object would wipe locked children too.
-            locked_by = next(
-                (by for lock, by in locks.items() if lock.startswith(f"{path}.")), None
+        lock = _lock_against(path, value, locks)
+        if lock is not None:
+            result.ignored.append(
+                IgnoredChange(path=path, layer=layer.label, locked_by=locks[lock])
             )
-        if locked_by is not None:
-            result.ignored.append(IgnoredChange(path=path, layer=layer.label, locked_by=locked_by))
             continue
 
         current = target.get(key)
-        if isinstance(value, Mapping) and isinstance(current, dict):
+        if isinstance(value, Mapping):
+            if not isinstance(current, dict):
+                current = target[key] = {}
             _merge_into(current, value, prefix=f"{path}.", layer=layer, locks=locks, result=result)
-        elif isinstance(value, Mapping):
-            target[key] = {}
-            _merge_into(
-                target[key], value, prefix=f"{path}.", layer=layer, locks=locks, result=result
-            )
         elif isinstance(value, list) and isinstance(current, list):
             target[key] = _union(current, value)
         else:
             target[key] = copy.deepcopy(value)
 
 
-def _lock_for(path: str, locks: Mapping[str, str] | set[str]) -> str | None:
-    """Return who locked ``path`` (itself or an ancestor), if anyone did."""
+def _lock_against(path: str, value: Any, locks: Collection[str]) -> str | None:
+    """The lock that forbids setting ``path`` to ``value``, if any."""
+    covering_lock = _covering_lock(path, locks)
+    if covering_lock is not None or isinstance(value, Mapping):
+        return covering_lock
+    # Replacing a whole object would wipe locked children too.
+    for lock in locks:
+        if lock.startswith(f"{path}."):
+            return lock
+    return None
+
+
+def _covering_lock(path: str, locks: Collection[str]) -> str | None:
+    """The lock on ``path`` itself or on one of its ancestors, if any."""
     for lock in locks:
         if path == lock or path.startswith(f"{lock}."):
-            return locks[lock] if isinstance(locks, Mapping) else lock
+            return lock
     return None
 
 

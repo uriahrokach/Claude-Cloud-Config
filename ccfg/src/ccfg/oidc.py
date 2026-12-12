@@ -23,25 +23,20 @@ class LoginError(Exception):
 
 
 class RefreshError(Exception):
-    """The refresh token was rejected; the user has to log in again."""
+    """The login was rejected; the user has to log in again."""
 
 
 @dataclass(frozen=True, slots=True)
 class ServerAuthConfig:
     issuer: str
     client_id: str
-    audience: str
 
     @classmethod
     def fetch(cls, client: httpx.Client, server_url: str) -> ServerAuthConfig:
         response = client.get(f"{server_url}/v1/client-config")
         response.raise_for_status()
         body = response.json()
-        return cls(
-            issuer=body["oidcIssuer"],
-            client_id=body["oidcClientId"],
-            audience=body["oidcAudience"],
-        )
+        return cls(issuer=body["oidcIssuer"], client_id=body["oidcClientId"])
 
 
 @dataclass(frozen=True, slots=True)

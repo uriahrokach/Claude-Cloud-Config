@@ -29,8 +29,8 @@ class TokenSet:
     client_id: str
     username: str
 
-    def access_token_valid(self, now: float | None = None) -> bool:
-        return (now or time.time()) < self.expires_at - _EXPIRY_SKEW_SECONDS
+    def access_token_valid(self) -> bool:
+        return time.time() < self.expires_at - _EXPIRY_SKEW_SECONDS
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -70,35 +70,21 @@ class FileTokenStore:
 
 
 class KeyringTokenStore:
-    def load(self) -> TokenSet | None:
-        raw = keyring.get_password(_SERVICE, _ACCOUNT)
-        return TokenSet.from_json(raw) if raw else None
+    """The OS credential store, or the fallback file where none is available."""
 
-    def save(self, tokens: TokenSet) -> None:
-        keyring.set_password(_SERVICE, _ACCOUNT, tokens.to_json())
-
-    def clear(self) -> None:
-        with contextlib.suppress(keyring.errors.PasswordDeleteError):
-            keyring.delete_password(_SERVICE, _ACCOUNT)
-
-
-class FallbackTokenStore:
-    """Prefer the keyring; use the file when the keyring backend is unavailable."""
-
-    def __init__(self, primary: TokenStore, fallback: TokenStore) -> None:
-        self._primary = primary
+    def __init__(self, fallback: FileTokenStore) -> None:
         self._fallback = fallback
 
     def load(self) -> TokenSet | None:
         try:
-            tokens = self._primary.load()
+            raw = keyring.get_password(_SERVICE, _ACCOUNT)
         except keyring.errors.KeyringError:
-            tokens = None
-        return tokens or self._fallback.load()
+            raw = None
+        return TokenSet.from_json(raw) if raw else self._fallback.load()
 
     def save(self, tokens: TokenSet) -> None:
         try:
-            self._primary.save(tokens)
+            keyring.set_password(_SERVICE, _ACCOUNT, tokens.to_json())
         except keyring.errors.KeyringError:
             self._fallback.save(tokens)
         else:
@@ -106,7 +92,7 @@ class FallbackTokenStore:
 
     def clear(self) -> None:
         with contextlib.suppress(keyring.errors.KeyringError):
-            self._primary.clear()
+            keyring.delete_password(_SERVICE, _ACCOUNT)
         self._fallback.clear()
 
 
@@ -114,4 +100,4 @@ def default_token_store(data_dir: Path) -> TokenStore:
     file_store = FileTokenStore(data_dir / "tokens.json")
     if os.environ.get("CCFG_TOKEN_STORE") == "file":
         return file_store
-    return FallbackTokenStore(KeyringTokenStore(), file_store)
+    return KeyringTokenStore(fallback=file_store)

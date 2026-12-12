@@ -21,10 +21,15 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
         yield session
 
 
-def get_policy_service(
-    request: Request, session: Annotated[AsyncSession, Depends(get_session)]
-) -> PolicyService:
-    return PolicyService(PolicyRepository(session), request.app.state.validator)
+def get_repository(session: Annotated[AsyncSession, Depends(get_session)]) -> PolicyRepository:
+    return PolicyRepository(session)
+
+
+RepositoryDep = Annotated[PolicyRepository, Depends(get_repository)]
+
+
+def get_policy_service(request: Request, repository: RepositoryDep) -> PolicyService:
+    return PolicyService(repository, request.app.state.validator)
 
 
 def get_principal(
@@ -57,4 +62,3 @@ def _unauthorized(detail: str) -> HTTPException:
 PolicyServiceDep = Annotated[PolicyService, Depends(get_policy_service)]
 PrincipalDep = Annotated[Principal, Depends(get_principal)]
 AdminDep = Annotated[Principal, Depends(require_admin)]
-SessionDep = Annotated[AsyncSession, Depends(get_session)]

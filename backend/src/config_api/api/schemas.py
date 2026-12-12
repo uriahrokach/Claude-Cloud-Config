@@ -50,4 +50,4 @@ class LayerOut(ApiModel):
     created_by: str
     created_at: datetime
 
-    model_config = ConfigDict(from_attributes=True, alias_generator=to_camel, populate_by_name=True)
+    model_config = ConfigDict(from_attributes=True)
