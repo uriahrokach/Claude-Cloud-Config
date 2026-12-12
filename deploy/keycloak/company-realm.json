@@ -1,0 +1,69 @@
+{
+  "realm": "company",
+  "enabled": true,
+  "accessTokenLifespan": 300,
+  "groups": [
+    { "name": "claude-admins" },
+    { "name": "team-platform" },
+    { "name": "team-payments" }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@example.com",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Admin",
+      "credentials": [{ "type": "password", "value": "alice", "temporary": false }],
+      "groups": ["/claude-admins", "/team-platform"],
+      "realmRoles": ["default-roles-company", "offline_access"]
+    },
+    {
+      "username": "bob",
+      "enabled": true,
+      "email": "bob@example.com",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Developer",
+      "credentials": [{ "type": "password", "value": "bob", "temporary": false }],
+      "groups": ["/team-payments"],
+      "realmRoles": ["default-roles-company", "offline_access"]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "ccfg",
+      "name": "ccfg command line",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "attributes": { "oauth2.device.authorization.grant.enabled": "true" },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "config-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "config-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ]
+}

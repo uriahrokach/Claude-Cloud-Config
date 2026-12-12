@@ -1,0 +1,45 @@
+# Local development stack: config service, Postgres and Keycloak (dev users alice/alice, bob/bob).
+name: claude-cloud-config
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: config
+      POSTGRES_PASSWORD: config
+      POSTGRES_DB: config
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U config"]
+      interval: 2s
+      retries: 30
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Tokens carry this issuer however Keycloak is reached; the API fetches keys internally.
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./keycloak/company-realm.json:/opt/keycloak/data/import/company-realm.json:ro
+    ports: ["8080:8080"]
+
+  config-api:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    environment:
+      CCC_DATABASE_URL: postgresql+asyncpg://config:config@postgres:5432/config
+      CCC_OIDC_ISSUER: http://localhost:8080/realms/company
+      CCC_OIDC_JWKS_URL: http://keycloak:8080/realms/company/protocol/openid-connect/certs
+      CCC_SETTINGS_SCHEMA_FILE: /app/schemas/claude-code-settings.json
+      CCC_SEED_ORG_POLICY_FILE: /app/deploy/org-policy.seed.json
+    depends_on:
+      postgres: { condition: service_healthy }
+    ports: ["8000:8000"]
+
+volumes:
+  pgdata:
