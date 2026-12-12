@@ -29,6 +29,11 @@ def test_whatever_the_user_set_is_left_out(user: dict[str, Any], expected: dict[
     assert without_user_choices(defaults, user) == expected
 
 
+def test_the_users_deny_rules_are_added_to_the_defaults() -> None:
+    defaults = {"permissions": {"deny": ["a"]}}
+    assert without_user_choices(defaults, {"permissions": {"deny": ["b"]}}) == defaults
+
+
 @pytest.fixture
 def server() -> Iterator[str]:
     class Handler(BaseHTTPRequestHandler):

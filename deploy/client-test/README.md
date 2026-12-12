@@ -13,5 +13,6 @@ docker build -t ccfg-client-test -f deploy/client-test/Dockerfile .
 docker run --rm -it --network host -e ANTHROPIC_API_KEY=sk-ant-test-0000000000000000000000000000 ccfg-client-test claude
 ```
 
-The fake key only gets the UI past login; no model calls succeed. Run `/status` to see that
-managed settings are active, and `/memory` to see the company instructions.
+The fake key only gets the UI past login; no model calls succeed. Run `/permissions` and open the
+Deny tab to see the company's rules. `/memory` doesn't list the company instructions, although
+Claude Code does send them to the model.

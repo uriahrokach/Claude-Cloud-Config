@@ -25,7 +25,8 @@ If the server can't be reached, the helper uses its last download. Claude Code a
 | Kind of configuration | What happens |
 |---|---|
 | A setting in `~/.claude/settings.json` | Replaces the default for that key. `env`, `permissions` and other objects are compared key by key. |
-| A list, such as `permissions.deny` | The user's list replaces the default list. `[]` turns the default off. |
+| Deny rules (`permissions.deny`) | The user's rules are added to the default ones. `[]` turns the default ones off. |
+| Any other list | The user's list replaces the default list. |
 | The user's `CLAUDE.md` | Loads after the company one, which tells Claude to follow the user's when they conflict. |
 
 Two places the helper can't respect, because it only reads the user's settings file:

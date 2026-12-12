@@ -36,6 +36,9 @@ def without_user_choices(defaults: dict[str, Any], user: dict[str, Any]) -> dict
             remaining[key] = default
         elif isinstance(default, dict) and isinstance(user[key], dict):
             remaining[key] = without_user_choices(default, user[key])
+        elif key == "deny" and user[key]:
+            # Claude Code combines both lists, so adding a rule does not drop the company's.
+            remaining[key] = default
     return remaining
 
 
