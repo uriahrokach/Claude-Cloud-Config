@@ -1,0 +1,13 @@
+# Runs the defaults server locally, on http://localhost:8000.
+name: claude-cloud-config
+
+services:
+  config-api:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 2s
+      retries: 30

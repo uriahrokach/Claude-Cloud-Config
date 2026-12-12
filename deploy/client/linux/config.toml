@@ -1,0 +1,2 @@
+# /etc/ccfg/config.toml
+server_url = "https://claude-config.company.internal"

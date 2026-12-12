@@ -1,0 +1,7 @@
+{
+  "policyHelper": {
+    "path": "/usr/bin/ccfg-policy",
+    "refreshIntervalMs": 300000,
+    "timeoutMs": 10000
+  }
+}

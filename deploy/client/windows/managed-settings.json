@@ -1,0 +1,7 @@
+{
+  "policyHelper": {
+    "path": "C:\\Program Files\\ccfg\\ccfg-policy.exe",
+    "refreshIntervalMs": 300000,
+    "timeoutMs": 10000
+  }
+}
